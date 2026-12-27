@@ -51,6 +51,9 @@ To make a node join a branch it needs to be paired to a broker,
 
 __To Be Implemented__
 
+- Collision detection
+
+
 - Message relaying:
   
   Broker recevies a message for a node not in it's list so it sends it to all connected nodes.

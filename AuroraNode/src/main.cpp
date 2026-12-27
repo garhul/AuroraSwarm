@@ -60,10 +60,18 @@ inline void processCmd(AURORA_COMMANDS cmd, uint8_t* args) {
 
 // Todo:: move this into some handler stuff
 void auroraHndlr(uint8_t* macAddr, uint8_t* message, uint8_t len) {
+  DEBUG("byte 0 -> %02x \n payload:", message[0]);
+
+  for (uint8_t x = 0; x < len; x++) {
+    PRINTF("%02x ", message[x]);
+  }
+
+  PRINTF("\n");
+
 
   message[len] = '\0'; // Null-terminate the message for safe string operations
 
-  if (message[1] == 'H') {
+  if (message[2] == 'H') {
     DEBUG("Received human readable message: %s \n", String((char*)&message[2]).c_str());
     char* tokens[BUFFER_SIZE];
        /* Examples of messages
@@ -90,32 +98,32 @@ void auroraHndlr(uint8_t* macAddr, uint8_t* message, uint8_t len) {
       tokensCount++;
     }
 
-    String payload = String(tokens[1]);
-    payload.toLowerCase();
+    String body = String(tokens[1]);
+    body.toLowerCase();
 
-    if (payload.startsWith("fx")) {
+    if (body.startsWith("fx")) {
       processCmd(AURORA_COMMANDS::CMD_FX, &payloadBuff[2]);
-    } else if (payload.startsWith("spd")) {
+    } else if (body.startsWith("spd")) {
       processCmd(AURORA_COMMANDS::CMD_FX_SPEED, &payloadBuff[2]);
-    } else if (payload.startsWith("br")) {
+    } else if (body.startsWith("br")) {
       processCmd(AURORA_COMMANDS::CMD_SET_BR, &payloadBuff[2]);
-    } else if (payload.startsWith("hsv")) {
+    } else if (body.startsWith("hsv")) {
       processCmd(AURORA_COMMANDS::CMD_SET_HSV, &payloadBuff[2]);
-    } else if (payload.startsWith("px")) {
+    } else if (body.startsWith("px")) {
       processCmd(AURORA_COMMANDS::CMD_SET_PX, &payloadBuff[2]);
-    } else if (payload.startsWith("play")) {
+    } else if (body.startsWith("play")) {
       processCmd(AURORA_COMMANDS::CMD_PLAY, nullptr);
-    } else if (payload.startsWith("pause")) {
+    } else if (body.startsWith("pause")) {
       processCmd(AURORA_COMMANDS::CMD_PAUSE, nullptr);
-    } else if (payload.startsWith("respause")) {
+    } else if (body.startsWith("respause")) {
       processCmd(AURORA_COMMANDS::CMD_PAUSE_RESUME, nullptr);
-    } else if (payload.startsWith("off")) {
+    } else if (body.startsWith("off")) {
       processCmd(AURORA_COMMANDS::CMD_OFF, nullptr);
     } else {
-      WARN("Unknown human readable command: %s \n", payload);
+      WARN("Unknown human readable command: %s \n", body);
     }
   } else {
-    processCmd((AURORA_COMMANDS)message[2], &message[3]);
+    processCmd((AURORA_COMMANDS)message[3], &message[4]);
   }
 }
 
@@ -156,7 +164,8 @@ void loop() {
   static unsigned long backOff_A = millis();
 
   if (digitalRead(PAIR_BTN) == LOW && backOff_A < millis()) {
-    espNow->requestToPair();
+    PairingKey k{ 0xAA,0xBB,0xCC,0xDD };
+    espNow->requestToPair(k);
     backOff_A = millis() + 2000;
   }
 

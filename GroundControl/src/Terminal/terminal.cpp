@@ -245,7 +245,7 @@ void nodeSendHandler(uint8_t argc, char* args[BUFFER_SIZE]) {
   ESPNowWrapper* espNow = ESPNowWrapper::getInstance();
 
   if (argc != 4 && argc != 5) {
-    Serial.printf("[ ERROR ] - Invalid argument count, expected 5 or 4received %d \n", argc);
+    Serial.printf("[ ERROR ] - Invalid argument count, expected 5 or 4 received %d \n", argc);
     return;
   }
 
@@ -260,18 +260,20 @@ void nodeSendHandler(uint8_t argc, char* args[BUFFER_SIZE]) {
   payload.trim();
 
   DEBUG("MODE :%s , PAYLOAD,:%s", mode, String(payload));
+  CommandPayload cmd;
+  memcpy(cmd.data, (const uint8_t*)payload.c_str(), (const uint8_t)payload.length());
+
 
   if (mode == "-i") {
     DEBUG("Sending Payload: %s, to nodes %s \n", String(payload).c_str(), args[3]);
 
     char* idx = strtok(args[3], ":");
     while (idx != NULL) {
-      espNow->sendToNode((uint8_t)atoi(idx), (const uint8_t*)payload.c_str(), (const uint8_t)payload.length());
+      espNow->sendToNode((uint8_t)atoi(idx), cmd);
       idx = strtok(NULL, ":");
     }
-
   } else if (mode == "-a") {
-    espNow->broadcast((const uint8_t*)payload.c_str(), (const uint8_t)payload.length());
+    espNow->broadcast(cmd);
   } else {
     Serial.println("[ ERROR ] - Invalid mode, expected -i or -a");
   }

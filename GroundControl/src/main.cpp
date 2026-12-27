@@ -18,28 +18,40 @@ void setup() {
   pinMode(BTN_B, INPUT_PULLUP);
 
   espNow = ESPNowWrapper::getInstance(true);
+  PairingKey k{ 0xA0, 0xB0, 0xC0, 0xD0 };
+  espNow->addPairingKey(k);
   espNow->begin();
   espNow->setAutoPair(true);
 }
 
 inline void handleBtnA() {
   INFO("Sending CMD PLAY to all nodes");
+
+  CommandPayload cmd{};
+
   uint8_t msg[2] = {
    (uint8_t)MSG_TYPE::MSG_NODE_CMD,
    (uint8_t)AURORA_COMMANDS::CMD_PLAY
   };
 
-  espNow->sendToAll(msg, 2);
+  memcpy(cmd.data, msg, 2);
+
+  espNow->sendToAll(cmd);
 }
 
 inline void handleBtnB() {
   INFO("Sending CMD OFF to all nodes");
+
+  CommandPayload cmd{};
+
   uint8_t msg[2] = {
    (uint8_t)MSG_TYPE::MSG_NODE_CMD,
    (uint8_t)AURORA_COMMANDS::CMD_OFF
   };
 
-  espNow->sendToAll(msg, 2);
+  memcpy(cmd.data, msg, 2);
+
+  espNow->sendToAll(cmd);
 }
 
 inline void nextPx() {
@@ -50,6 +62,7 @@ inline void nextPx() {
   INFO("Sending CMD SET PX to all nodes");
   h++;
 
+  CommandPayload cmd{};
 
   uint8_t msg[6] = {
   (uint8_t)MSG_TYPE::MSG_NODE_CMD,
@@ -60,7 +73,8 @@ inline void nextPx() {
    l
   };
 
-  espNow->sendToAll(msg, 6);
+  memcpy(cmd.data, msg, sizeof(msg));
+  espNow->sendToAll(cmd);
 
   if (l == 50) {
     l = 0;

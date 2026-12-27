@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
-// #define __DEBUG__
+#define __DEBUG__
 
 #if defined(ESP8266)
 

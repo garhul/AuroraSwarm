@@ -67,28 +67,25 @@ void ESPNowWrapper::pairRequestHandler(uint8_t* macAddr, uint8_t* message, uint8
     return;
   }
 
-  Message<PairRequestPayload> msg;
-  memset(&msg, 0, sizeof(Message<PairRequestPayload>));
-  memcpy(&msg, message, sizeof(Message<PairRequestPayload>));
-  PRINTF("  Payload: name[%s] \n", msg.payload.nodeName);
+  PairRequestPayload payload{};
+  memcpy(&payload, message, len);
+  payload.nodeName[sizeof(payload.nodeName) - 1] = '\0';
+  PRINTF("  Payload: name[%s] \n", payload.nodeName);
 
   Node* d = new Node();
   memcpy(d->macAddress, macAddr, 6);
-  memcpy(d->name, msg.payload.nodeName, sizeof(d->name));
+  memcpy(d->name, payload.nodeName, sizeof(d->name));
+  d->name[sizeof(d->name) - 1] = '\0';
 
   if (!instance->addNode(d)) {
     ERROR("Error adding node \n");
     return;
   };
 
-  Message<PairOkPayload> reqOkMsg;
-  reqOkMsg.msgType = (uint8_t)MSG_TYPE::MSG_PAIR_OK;
-  memset(&reqOkMsg.payload, 0, sizeof(reqOkMsg.payload));
-  strncpy((char*)&reqOkMsg.payload.data, "OK", sizeof(reqOkMsg.payload.data));
+  PairOkPayload reqOk;
+  strncpy((char*)&reqOk.data, "OK", 3);
 
-  PRINTF("SENDING DATA \n");
-  instance->sendToNode(d, (uint8_t*)&reqOkMsg, sizeof(Message<PairOkPayload>));
-  return;
+  instance->sendToNode(d, reqOk);
 }
 
 void ESPNowWrapper::registerHandler(MSG_TYPE id, MessageHandler handler) {
@@ -179,21 +176,20 @@ void ESPNowWrapper::begin() {
 #endif
 
 #ifdef ESP32
-
-  uint8_t baseMac[6];
-  esp_err_t ret = esp_wifi_get_mac(WIFI_IF_STA, baseMac);
+  esp_err_t ret = esp_wifi_get_mac(WIFI_IF_STA, instance->macAddr);
 
   if (ret == ESP_OK) {
     INFO(" Node Name %s\n", __BASE_NAME__);
     INFO(" MAC Address: [%02x:%02x:%02x:%02x:%02x:%02x]\n",
-                  baseMac[0], baseMac[1], baseMac[2],
-                  baseMac[3], baseMac[4], baseMac[5]);
+                  instance->macAddr[0], instance->macAddr[1], instance->macAddr[2],
+                  instance->macAddr[3], instance->macAddr[4], instance->macAddr[5]);
   } else {
     ERROR("Failed to read MAC address \n");
   }
 
 #elif defined(ESP8266)
   INFO(" local mac: %s \n", String(WiFi.macAddress()).c_str());
+  WiFi.macAddress().toCharArray((char*)instance->macAddr, MAC_ADDR_LEN);
 #endif
 
   INFO(" Wi-Fi Channel: %d\n", WiFi.channel());
@@ -219,27 +215,72 @@ void ESPNowWrapper::begin() {
 void ESPNowWrapper::onMessage(uint8_t* macAddr, uint8_t* msg, uint8_t len) {
   DEBUG("Received message \n");
   debugPrint(msg, len);
-  DEBUG("msg-> [%s]\n", String((char*)msg).c_str());
 
-  MSG_TYPE messageType = (MSG_TYPE)msg[0];
+  // Rebuild message head
+  MessageHead msgHead = { 0 };
+  memcpy(&msgHead.message_id, msg, sizeof(MessageId));
+  memcpy(msgHead.origin, msg + 2, sizeof(NodeAddr));
+  memcpy(msgHead.dest, msg + sizeof(MessageId) + sizeof(NodeAddr), sizeof(NodeAddr));
 
-  if (msg[0] > (uint8_t)MSG_TYPE::MSG_TYPE_COUNT) {
-    WARN("Message type [%d] is out of bounds [%d]\n", msg[0], (uint8_t)MSG_TYPE::MSG_TYPE_COUNT);
+  MSG_TYPE messageType = (MSG_TYPE)msg[sizeof(MessageHead)];
+
+  // if relay was enabled we would just relay this message if we're not the destinatary for it.
+
+  INFO("Message type [%02x] \n", messageType);
+
+  bool do_relay = false;
+  if (
+    (memcmp(msgHead.dest, instance->macAddr, 6) != 0) &&
+    messageType != MSG_TYPE::MSG_PAIR_REQUEST) {
+    INFO("Message dest [%02x:%02x:%02x:%02x:%02x:%02x] is not current node [%02x:%02x:%02x:%02x:%02x:%02x] \n",
+      msgHead.dest[0],
+      msgHead.dest[1],
+      msgHead.dest[2],
+      msgHead.dest[3],
+      msgHead.dest[4],
+      msgHead.dest[5],
+      instance->macAddr[0],
+      instance->macAddr[1],
+      instance->macAddr[2],
+      instance->macAddr[3],
+      instance->macAddr[4],
+      instance->macAddr[5]
+    );
+
+    if (do_relay) {
+      // TODO -> Implement message relaying
+      INFO("Relaying message \n");
+    }
     return;
   }
 
-  if (instance->handlers[msg[0]] == nullptr) {
-    WARN("Unregistered handler for message type [%d] \n", msg[0]);
+  bool oversized = false;
+  uint8_t payloadLen = len - sizeof(MessageHead);
+  switch (messageType) {
+    case MSG_TYPE::MSG_PAIR_REQUEST:
+      if (!instance->isBroker) {
+        INFO("Ignoring pair request, not a broker\n");
+        return;
+      }
+      oversized = (payloadLen > sizeof(PairRequestPayload));
+      break;
+
+    case MSG_TYPE::MSG_PAIR_OK:
+      oversized = (payloadLen > sizeof(PairOkPayload));
+      break;
+
+    case MSG_TYPE::MSG_STATE_UPDATE:
+      oversized = (payloadLen > sizeof(StateMessage));
+      break;
+  }
+
+  if (oversized) {
+    WARN("Msg body size too long, dropping \n");
     return;
   }
 
-  if (messageType == MSG_TYPE::MSG_PAIR_REQUEST && !instance->isBroker) {
-    INFO("Ignoring pair request, not a broker\n");
-    return;
-  }
-
-  if (instance->handlers[msg[0]] == nullptr) {
-    WARN("No handler registered for msgType: %d \n", msg[0]);
+  if (instance->handlers[(uint8_t)messageType] == nullptr) {
+    WARN("No handler registered for msgType: %d \n", messageType);
     return;
   }
 
@@ -253,31 +294,8 @@ void ESPNowWrapper::onMessage(uint8_t* macAddr, uint8_t* msg, uint8_t len) {
     return;
   }
 
-  // Guard for payload sizing (to prevent crashes)
-  bool oversized = false;
-  switch (messageType) {
-    case MSG_TYPE::MSG_PAIR_REQUEST:
-      oversized = (len > sizeof(PairRequestPayload) + 1);
-      break;
-
-    case MSG_TYPE::MSG_PAIR_OK:
-      oversized = (len > sizeof(PairOkPayload) + 1);
-      break;
-
-    case MSG_TYPE::MSG_STATE_UPDATE:
-      oversized = (len > sizeof(BasePayload) + 1);
-      break;
-
-    default:
-      oversized = (len > sizeof(BasePayload) + 1);
-  }
-
-  if (oversized) {
-    WARN("Msg (%d) payload size (%d)is larger than expected, dropping message \n", msg[0], len);
-    return;
-  }
-
-  instance->handlers[msg[0]](macAddr, msg, len);
+  // handle over only the payload part
+  instance->handlers[(uint8_t)messageType](macAddr, msg + sizeof(MessageHead), len - sizeof(MessageHead));
 }
 
 bool ESPNowWrapper::addNode(const Node* node, bool asBroker) {
@@ -304,6 +322,14 @@ bool ESPNowWrapper::addNode(const Node* node, bool asBroker) {
         return false;
       }
     }
+    INFO("Adding new Peer [%02x:%02x:%02x:%02x:%02x:%02x]\n",
+        node->macAddress[0],
+        node->macAddress[1],
+        node->macAddress[2],
+        node->macAddress[3],
+        node->macAddress[4],
+        node->macAddress[5]
+    );
   } else {
     INFO(" Adding new Broker [%02x:%02x:%02x:%02x:%02x:%02x]\n",
           node->macAddress[0],
@@ -314,15 +340,6 @@ bool ESPNowWrapper::addNode(const Node* node, bool asBroker) {
           node->macAddress[5]
     );
   }
-
-  INFO("Adding new Peer [%02x:%02x:%02x:%02x:%02x:%02x]\n",
-          node->macAddress[0],
-          node->macAddress[1],
-          node->macAddress[2],
-          node->macAddress[3],
-          node->macAddress[4],
-          node->macAddress[5]
-  );
 
   if (instance->nodes[idx] != nullptr) {
     delete instance->nodes[idx];
@@ -472,14 +489,47 @@ Node** ESPNowWrapper::getNode() {
   return nodes;
 }
 
-bool ESPNowWrapper::sendToNode(const Node* node, const uint8_t* message, const uint8_t len) {
-  INFO(" Sending message to node: %s \n", String((char*)node->name).c_str());
+MessageHead ESPNowWrapper::buildMessageHead(const NodeAddr dest) {
+    // Construct message head
+  MessageHead msgHead{};
+  msgHead.message_id = ++instance->msg_id;
+  memcpy(&msgHead.origin, instance->macAddr, sizeof(NodeAddr));
+  memcpy(&msgHead.dest, dest, sizeof(NodeAddr));
 
-  if (!esp_now_is_peer_exist((uint8_t*)node->macAddress)) {
+  return msgHead;
+}
+
+bool ESPNowWrapper::send(const NodeAddr dest, const uint8_t* body, unsigned int len) {
+  // TODO -> implement retries with incremental backoff
+  INFO(" Sending message to [%02x:%02x:%02x:%02x:%02x:%02x] \n",
+    dest[0],
+    dest[1],
+    dest[2],
+    dest[3],
+    dest[4],
+    dest[5]
+  );
+
+  if (!esp_now_is_peer_exist((uint8_t*)dest)) {
     ERROR("peer doesn't exist \n");
   }
 
-  int result = esp_now_send((uint8_t*)node->macAddress, (uint8_t*)message, len);
+  if (len > MAX_PAYLOAD_SIZE) {
+    ERROR("Error sending message, message larger than max buffer size of %d bytes\n", MAX_PAYLOAD_SIZE);
+    return false;
+  }
+
+  uint8_t buffSize = sizeof(MessageHead) + len;
+  uint8_t sendBuff[buffSize] = { 0 };
+
+  MessageHead h = buildMessageHead(dest);
+
+  DEBUG("buffziese %d \n", buffSize);
+
+  memcpy(sendBuff, &h, sizeof(MessageHead));
+  memcpy(sendBuff + sizeof(MessageHead), body, len);
+
+  int result = esp_now_send((uint8_t*)dest, (uint8_t*)&sendBuff, buffSize);
 
   if (result == ESP_OK) {
     INFO("Message sent successfully\n");
@@ -488,75 +538,27 @@ bool ESPNowWrapper::sendToNode(const Node* node, const uint8_t* message, const u
     ERROR("Error sending message %d\n", result);
     return false;
   }
-}
-
-bool ESPNowWrapper::sendToNode(uint8_t index, const uint8_t* message, const uint8_t len) {
-  if (index >= MAX_NODES) {
-    ERROR("Slot [%d] is out of bounds \n", index);
-    return false;
-  }
-
-  if (nodes[index] == nullptr) {
-    ERROR("No node found on index %d\n", index);
-  }
-
-  return sendToNode(nodes[index], message, len);
-}
-
-void ESPNowWrapper::sendToAll(const uint8_t* message, const uint8_t len) {
-  INFO("Sending message to all nodes\n");
-
-  for (int i = 0; i < MAX_NODES; i++) {
-    if (nodes[i] != nullptr) {
-      sendToNode(nodes[i], message, len);
-    }
-  }
 
 }
-
-void ESPNowWrapper::broadcast(const uint8_t* message, const uint8_t len) {
-  INFO("Broadcasting message: %s \n", String((char*)message).c_str());
-  debugPrint((uint8_t*)message, len);
-
-  uint8_t broadcastAddress[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-
-  int result = esp_now_send((uint8_t*)broadcastAddress, (uint8_t*)message, len);
-  INFO("Result: [%d]", result);
-
-  if (result == ESP_OK) {
-    INFO("Broadcast sent successfully \n");
-  } else {
-    ERROR("Error sending broadcast %d\n", result);
-  }
-};
 
 void ESPNowWrapper::setAutoPair(bool enable) {
   autoPair = enable;
 }
 
-void ESPNowWrapper::requestToPair() {
-  pairReqTTL = millis() + PAIR_REQ_TTL;
-  Message<PairRequestPayload> m;
-  m.msgType = (uint8_t)MSG_TYPE::MSG_PAIR_REQUEST;
-  memset(&m.payload, 0, sizeof(m.payload));
+void ESPNowWrapper::addPairingKey(PairingKey k) {
+  static uint8_t keyIndex = 0;
 
-#ifdef ESP32
-  uint8_t baseMac[6];
-
-  esp_err_t ret = esp_wifi_get_mac(WIFI_IF_STA, baseMac);
-  if (ret != ESP_OK) {
-    ERROR("Failed to read MAC address \n");
-    return;
-  }
-
-  String nodeName = String(__BASE_NAME__); // + String(WiFi.macAddress());
-  strncpy((char*)&m.payload, nodeName.c_str(), sizeof(m.payload) - 1);
-#elif defined(ESP8266)
-  String nodeName = String(__BASE_NAME__); // + String(WiFi.macAddress());
-  strncpy((char*)&m.payload, nodeName.c_str(), sizeof(m.payload) - 1);
-#endif
-
-
-
-  broadcast((uint8_t*)&m, sizeof(Message<PairRequestPayload>));
+  memcpy(&instance->allowedPairingKeys[keyIndex], &k, sizeof(PairingKey));
 }
+
+void ESPNowWrapper::requestToPair(PairingKey k) {
+  pairReqTTL = millis() + PAIR_REQ_TTL;
+  PairRequestPayload p;
+
+  String nodeName = String(__BASE_NAME__);
+  memcpy(&p.pairKey, k, sizeof(PairingKey));
+  nodeName.toCharArray(p.nodeName, NODE_NAME_LEN);
+
+  instance->broadcast<PairRequestPayload>(p);
+}
+

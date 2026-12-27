@@ -23,6 +23,7 @@
 #define MAX_PAYLOAD_SIZE 128
 #define PAIR_REQ_TTL 2000 // TTL of a pair request in ms
 #define AS_BROKER false
+#define MAX_KEYS 4
 
 typedef void (*MessageHandler)(uint8_t* macAddr, uint8_t* message, uint8_t len);
 
@@ -36,7 +37,7 @@ class ESPNowWrapper {
   bool isBroker;
   Preferences prefs;
   uint64_t pairReqTTL = 0;
-  PairingKey allowedPairingKeys[8];
+  PairingKey allowedPairingKeys[MAX_KEYS] = { 0 };
   NodeAddr macAddr;
   uint16_t msg_id = 0;
 

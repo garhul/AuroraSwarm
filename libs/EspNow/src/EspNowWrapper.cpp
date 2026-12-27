@@ -53,6 +53,17 @@ ESPNowWrapper* ESPNowWrapper::getInstance() {
   return instance;
 }
 
+bool ESPNowWrapper::isPairingKeyAllowed(PairingKey k) {
+  for (uint8_t idx = 0; idx < MAX_KEYS; idx++) {
+    debugPrint(k, 4);
+    debugPrint(instance->allowedPairingKeys[idx], 4);
+
+    if (memcmp(instance->allowedPairingKeys[idx], k, sizeof(PairingKey)) == 0) return true;
+  }
+
+  return false;
+}
+
 ESPNowWrapper::ESPNowWrapper(bool isBroker) {
   instance = this;
   instance->isBroker = isBroker;
@@ -71,6 +82,13 @@ void ESPNowWrapper::pairRequestHandler(uint8_t* macAddr, uint8_t* message, uint8
   memcpy(&payload, message, len);
   payload.nodeName[sizeof(payload.nodeName) - 1] = '\0';
   PRINTF("  Payload: name[%s] \n", payload.nodeName);
+  PRINTF("  Payload: key[%02x:%02x:%02x:%02x] \n", payload.pairKey[0], payload.pairKey[1], payload.pairKey[2], payload.pairKey[3]);
+
+
+  if (!instance->isPairingKeyAllowed(payload.pairKey)) {
+    WARN("Pairing key not allowed \n");
+    return;
+  }
 
   Node* d = new Node();
   memcpy(d->macAddress, macAddr, 6);
@@ -548,7 +566,8 @@ void ESPNowWrapper::setAutoPair(bool enable) {
 void ESPNowWrapper::addPairingKey(PairingKey k) {
   static uint8_t keyIndex = 0;
 
-  memcpy(&instance->allowedPairingKeys[keyIndex], &k, sizeof(PairingKey));
+  memcpy(instance->allowedPairingKeys + (keyIndex * sizeof(PairingKey)), k, sizeof(PairingKey));
+  keyIndex++;
 }
 
 void ESPNowWrapper::requestToPair(PairingKey k) {

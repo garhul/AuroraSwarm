@@ -18,7 +18,7 @@ void setup() {
   pinMode(BTN_B, INPUT_PULLUP);
 
   espNow = ESPNowWrapper::getInstance(true);
-  PairingKey k{ 0xA0, 0xB0, 0xC0, 0xD0 };
+  PairingKey k{ 0xAA, 0xBB, 0xCC, 0xDD };
   espNow->addPairingKey(k);
   espNow->begin();
   espNow->setAutoPair(true);

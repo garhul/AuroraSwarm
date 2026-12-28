@@ -17,6 +17,14 @@ enum class MSG_TYPE : uint8_t {
   MSG_TYPE_COUNT
 };
 
+enum class NodeRole :uint8_t {
+  BROKER,
+  AURORA_NODE,
+  SENSOR_NODE,
+  CONTROL_NODE,
+  GENERIC_NODE
+};
+
 enum class PAYLOAD_TYPE {
   PAYLOAD_PAIR_REQUEST,
   PAYLOAD_PAIR_OK,
@@ -76,7 +84,9 @@ typedef struct {
 // 32+6 bytes for a node
 typedef struct {
   NodeAddr macAddress;
+  NodeRole role;
   uint8_t name[NODE_NAME_LEN];
+
 } Node;
 
 // TODO -> Not implemented yet, to be resolved later

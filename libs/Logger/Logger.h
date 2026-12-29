@@ -30,3 +30,16 @@
 
 #endif
 
+
+inline void debugPrint(uint8_t* data, size_t len) {
+#ifndef __DEBUG__
+  return;
+#endif
+
+  DEBUG("Data-(%d bytes): ", len);
+
+  for (size_t i = 0; i < len; i++) {
+    PRINTF("%02x ", data[i]);
+  }
+  PRINTF("\n");
+};

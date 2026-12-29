@@ -1,7 +1,7 @@
 #include "NodeStore.h"
 
 
-uint8_t NodeStore::getNodeIndex(NodeAddr addr) {
+int8_t NodeStore::getNodeIndex(const NodeAddr addr) {
   if (addr == nullptr) {
     return -1;
   }
@@ -14,7 +14,6 @@ uint8_t NodeStore::getNodeIndex(NodeAddr addr) {
 
   return -1;
 }
-
 
 void NodeStore::loadNodes() {
   prefs.begin(this->store_ns.c_str());
@@ -56,6 +55,21 @@ void NodeStore::loadNodes() {
   prefs.end();
 }
 
+void NodeStore::storeNode(uint8_t idx) {
+  if (idx > MAX_NODES) {
+    ERROR("Node index [%d] out of bounds \n", idx);
+    return;
+  }
+
+  if (nodes[idx] == nullptr) return;
+
+  prefs.begin(store_ns.c_str(), false);
+  prefs.putBytes(String("slot_" + String(i)).c_str(), (uint8_t*)nodes[i], sizeof(Node));
+  prefs.end();
+
+  INFO("Node %d persisted in flash.\n", idx);
+}
+
 void NodeStore::storeNodes() {
   prefs.begin(store_ns.c_str(), false);
 
@@ -66,7 +80,7 @@ void NodeStore::storeNodes() {
   }
 
   prefs.end();
-  INFO("Nodes stored in flash.\n");
+  INFO("Nodes persisted in flash.\n");
 }
 
 NodeStore::NodeStore(String ns) {
@@ -74,18 +88,23 @@ NodeStore::NodeStore(String ns) {
   this->loadNodes();
 }
 
+NodeStore::NodeStore() {
+  this->loadNodes();
+}
 
 bool NodeStore::addNode(Node node) {
   int8_t existingIdx = getNodeIndex(node.macAddress);
   if (existingIdx >= 0) {
     INFO("Node already known, updating \n");
     *nodes[existingIdx] = node;
+    storeNode(existingIdx);
     return true;
   }
 
   for (uint8_t i = 0; i < MAX_NODES; i++) {
     if (nodes[i] == nullptr) {
       nodes[i] = new Node(node);
+      storeNode(i);
       return true;
     }
   }

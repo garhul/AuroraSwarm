@@ -1,32 +1,6 @@
 #include "EspNowWrapper.h"
 ESPNowWrapper* ESPNowWrapper::instance = nullptr;
 
-inline void debugPrint(uint8_t* data, size_t len) {
-#ifndef __DEBUG__
-  return;
-#endif
-
-  DEBUG("Data (%d bytes): ", len);
-
-  for (size_t i = 0; i < len; i++) {
-    PRINTF("%02x ", data[i]);
-  }
-  PRINTF("\n");
-};
-
-/** Iterates through all nodes in the list and prints out the macAddress value */
-// void listAllnodes(Node* d[MAX_NODES]) {
-//   INFO("Listing all nodes:");
-//   for (int i = 0; i < MAX_NODES; i++) {
-//     if (d[i] != nullptr) {
-//      PRINTF("  Node %d: [%02x:%02x:%02x:%02x:%02x:%02x]\n",
-//         i,
-//         d[i]->macAddress[0], d[i]->macAddress[1], d[i]->macAddress[2],
-//         d[i]->macAddress[3], d[i]->macAddress[4], d[i]->macAddress[5]);
-//     }
-//   }
-// }
-
 #ifdef ESP32
 void OnDataSent(const uint8_t* mac_addr, esp_now_send_status_t status) {
 
@@ -37,104 +11,32 @@ void OnDataSent(const uint8_t* mac_addr, esp_now_send_status_t status) {
 }
 #endif
 
-ESPNowWrapper* ESPNowWrapper::getInstance(bool as_broker = AS_BROKER) {
+ESPNowWrapper* ESPNowWrapper::getInstance(ESPNowWrapperConfig cfg) {
   if (instance == nullptr) {
-    new ESPNowWrapper(as_broker);
+    new ESPNowWrapper(cfg);
   }
 
   return instance;
 }
 
-ESPNowWrapper* ESPNowWrapper::getInstance() {
-  if (instance == nullptr) {
-    new ESPNowWrapper(AS_BROKER);
-  }
-
-  return instance;
-}
-
-bool ESPNowWrapper::isPairingKeyAllowed(PairingKey k) {
-  for (uint8_t idx = 0; idx < MAX_KEYS; idx++) {
-    debugPrint(k, 4);
-    debugPrint(instance->allowedPairingKeys[idx], 4);
-
-    if (memcmp(instance->allowedPairingKeys[idx], k, sizeof(PairingKey)) == 0) return true;
-  }
-
-  return false;
-}
-
-ESPNowWrapper::ESPNowWrapper(bool isBroker) {
+ESPNowWrapper::ESPNowWrapper(ESPNowWrapperConfig cfg) {
   instance = this;
-  instance->isBroker = isBroker;
+  instance->cfg = cfg;
+
+  instance->nodes = NodeStore(cfg.storeNamespace);
 }
 
-void ESPNowWrapper::pairRequestHandler(uint8_t* macAddr, uint8_t* message, uint8_t len) {
-  INFO("Pairing request received size[%d] \n", len);
-  PRINTF("  Payload: addr[%02x:%02x:%02x:%02x:%02x:%02x] \n", macAddr[0], macAddr[1], macAddr[2], macAddr[3], macAddr[4], macAddr[5]);
-
-  if (!instance->autoPair) {
-    PRINTF("Request rejected, autopairing is disabled \n");
-    return;
-  }
-
-  PairRequestPayload payload{};
-  memcpy(&payload, message, len);
-  payload.nodeName[sizeof(payload.nodeName) - 1] = '\0';
-  PRINTF("  Payload: name[%s] \n", payload.nodeName);
-  PRINTF("  Payload: key[%02x:%02x:%02x:%02x] \n", payload.pairKey[0], payload.pairKey[1], payload.pairKey[2], payload.pairKey[3]);
-
-
-  if (!instance->isPairingKeyAllowed(payload.pairKey)) {
-    WARN("Pairing key not allowed \n");
-    return;
-  }
-
-  Node* d = new Node();
-  memcpy(d->macAddress, macAddr, 6);
-  memcpy(d->name, payload.nodeName, sizeof(d->name));
-  d->name[sizeof(d->name) - 1] = '\0';
-
-  if (!instance->addNode(d)) {
-    ERROR("Error adding node \n");
-    return;
-  };
-
-  PairOkPayload reqOk;
-  strncpy((char*)&reqOk.data, "OK", 3);
-
-  instance->sendToNode(d, reqOk);
+bool ESPNowWrapper::isPaired() {
+  return instance->paired;
 }
 
-void ESPNowWrapper::registerHandler(MSG_TYPE id, MessageHandler handler) {
-  this->handlers[(uint8_t)id] = handler;
-}
-
-void ESPNowWrapper::pairOkHandler(uint8_t* macAddr, uint8_t* msg, uint8_t len) {
-  INFO("Pairing OK received");
-  PRINTF("  From: [%02x:%02x:%02x:%02x:%02x:%02x] \n", macAddr[0], macAddr[1], macAddr[2], macAddr[3], macAddr[4], macAddr[5]);
-
-  if (instance->pairReqTTL < millis()) {
-    PRINTF("Request rejected, pairing window expired\n");
-    return;
-  }
-
-  INFO("Adding broker \n");
-
-  Node* broker = new Node();
-  memcpy(broker->macAddress, macAddr, 6);
-  memcpy(broker->name, "Broker", 7);
-  instance->addNode(broker, true);
-  instance->paired = true;
-}
-
-void ESPNowWrapper::addPeer(const uint8_t macAddr[6]) {
+void ESPNowWrapper::addPeer(const NodeAddr addr) {
 #ifdef ESP32
 
   esp_now_peer_info_t peerInfo;
   memset(&peerInfo, 0, sizeof(peerInfo));
-  memcpy(peerInfo.peer_addr, macAddr, 6);
-  peerInfo.channel = 0;
+  memcpy(peerInfo.peer_addr, addr, sizeof(NodeAddr));
+  peerInfo.channel = instance->cfg.defaultChannel;
   peerInfo.encrypt = false;
 
   if (esp_now_is_peer_exist(peerInfo.peer_addr)) {
@@ -144,31 +46,18 @@ void ESPNowWrapper::addPeer(const uint8_t macAddr[6]) {
   }
 
 #elif defined(ESP8266)
-  esp_now_add_peer((uint8_t*)macAddr, ESP_NOW_ROLE_COMBO, 1, NULL, 0);
+  esp_now_add_peer((uint8_t*)addr, ESP_NOW_ROLE_COMBO, 1, NULL, 0);
 #endif
 
 }
 
-bool ESPNowWrapper::isPaired() {
-  return instance->paired;
-}
-
 void ESPNowWrapper::begin() {
-  INFO("broker: %d \n", instance->isBroker);
+
   if (instance == nullptr) {
     ERROR("no instance!");
     return;
   }
 
-  instance->prefs.begin("broker_prefs", false);
-  uint32_t boot = instance->prefs.getUInt("boot", 0);
-  boot++;
-  instance->prefs.putUInt("boot", boot);
-  instance->prefs.end();
-
-  INFO(" Boot count: %d\n", boot);
-  instance->paired = false;
-  autoPair = false;
   WiFi.mode(WIFI_STA);
 
   if (esp_now_init() != ESP_OK) {
@@ -220,13 +109,21 @@ void ESPNowWrapper::begin() {
   esp_now_register_recv_cb(&ESPNowWrapper::onMessage);
 #endif
 
-  if (!isBroker) {
-    registerHandler(MSG_TYPE::MSG_PAIR_OK, &ESPNowWrapper::pairOkHandler);
-  } else {
+  // TODO -> Bind this to a messsage processor
+
+  if (instance->cfg.isBroker) {
     registerHandler(MSG_TYPE::MSG_PAIR_REQUEST, &ESPNowWrapper::pairRequestHandler);
+  } else {
+    registerHandler(MSG_TYPE::MSG_PAIR_OK, &ESPNowWrapper::pairOkHandler);
   }
 
-  loadNodes();
+
+  for (uint8_t idx = 0; idx < MAX_NODES; idx++) {
+    Node* n = nodes.getNodeAtSlot(idx);
+    if (n == nullptr) continue;
+
+    instance->addPeer(n->macAddress);
+  }
 
 }
 
@@ -316,73 +213,38 @@ void ESPNowWrapper::onMessage(uint8_t* macAddr, uint8_t* msg, uint8_t len) {
   instance->handlers[(uint8_t)messageType](macAddr, msg + sizeof(MessageHead), len - sizeof(MessageHead));
 }
 
-bool ESPNowWrapper::addNode(const Node* node, bool asBroker) {
+bool ESPNowWrapper::addNode(const Node* node) {
   uint8_t idx = 0;
   INFO(" Adding node: %s \n", node->name);
 
-  if (!asBroker) {
-    if (getNode(node->macAddress) != nullptr) {
-      INFO("Node already registered \n");
-      idx = getNodeIndex(node->macAddress);
-      // return true;
-    } else {
-
-    // Add the node to the list, node position 0 is reserved for broker
-      for (int i = 1; i < MAX_NODES; i++) {
-        if (instance->nodes[i] == nullptr) {
-          idx = i;
-          break;
-        }
-      }
-
-      if (idx == 0) {
-        ERROR("Unable to add Node, list is full \n");
-        return false;
-      }
-    }
-    INFO("Adding new Peer [%02x:%02x:%02x:%02x:%02x:%02x]\n",
-        node->macAddress[0],
-        node->macAddress[1],
-        node->macAddress[2],
-        node->macAddress[3],
-        node->macAddress[4],
-        node->macAddress[5]
-    );
-  } else {
-    INFO(" Adding new Broker [%02x:%02x:%02x:%02x:%02x:%02x]\n",
-          node->macAddress[0],
-          node->macAddress[1],
-          node->macAddress[2],
-          node->macAddress[3],
-          node->macAddress[4],
-          node->macAddress[5]
-    );
+  if (!instance->nodes.addNode(*node)) {
+    ERROR("Unable to add Node, list is full \n");
+    return false;
   }
 
-  if (instance->nodes[idx] != nullptr) {
-    delete instance->nodes[idx];
-  }
-
-  instance->nodes[idx] = (Node*)node;
-
-  instance->prefs.begin("nodes", false);
-  String key = String("slot_" + String(idx)).c_str();
-  DEBUG("storing under key %s \n", key.c_str());
-  instance->prefs.putBytes(key.c_str(), (uint8_t*)node, sizeof(Node));
-  instance->prefs.end();
+  INFO("Adding new Peer [%02x:%02x:%02x:%02x:%02x:%02x]\n",
+    node->macAddress[0],
+    node->macAddress[1],
+    node->macAddress[2],
+    node->macAddress[3],
+    node->macAddress[4],
+    node->macAddress[5]
+  );
 
   instance->addPeer(node->macAddress);
   return true;
 }
 
-bool ESPNowWrapper::removeNode(const uint8_t macAddres[6]) {
-  for (int i = 0; i < MAX_NODES; i++) {
-    if (nodes[i] != nullptr && memcmp(instance->nodes[i]->macAddress, macAddres, 6) == 0) {
-      return instance->removeNode(i);
-    }
+bool ESPNowWrapper::removeNode(const NodeAddr addr) {
+
+  int8_t idx = instance->nodes.getNodeIndex(addr);
+
+  if (idx < 0) {
+    ERROR("Node not found \n");
+    return false;
   }
-  ERROR("Node not found \n");
-  return false;
+
+  return instance->removeNode(idx);
 }
 
 bool ESPNowWrapper::removeNode(uint8_t idx) {
@@ -418,73 +280,6 @@ bool ESPNowWrapper::removeNode(uint8_t idx) {
   return false;
 }
 
-void ESPNowWrapper::storeNodes() {
-  instance->prefs.begin("nodes", false);
-
-  for (int i = 0; i < MAX_NODES; i++) {
-    if (nodes[i] != nullptr) {
-      instance->prefs.putBytes(String("slot_" + String(i)).c_str(), (uint8_t*)nodes[i], sizeof(Node));
-    }
-  }
-
-  instance->prefs.end();
-  INFO("Nodes stored in flash.\n");
-}
-
-void ESPNowWrapper::listNodes() {
-  for (int i = 0; i < MAX_NODES; i++) {
-    if (instance->nodes[i] == nullptr) {
-      continue;
-    }
-    INFO("[ NODE ] - SLOT %d - MAC [%02x:%02x:%02x:%02x:%02x:%02x] ",
-            i,
-           nodes[i]->macAddress[0], nodes[i]->macAddress[1], nodes[i]->macAddress[2],
-           nodes[i]->macAddress[3], nodes[i]->macAddress[4], nodes[i]->macAddress[5]);
-    INFO("  NAME [%s]\n", nodes[i]->name);
-  }
-}
-
-void ESPNowWrapper::loadNodes() {
-  instance->prefs.begin("nodes", false);
-
-  for (int i = 0; i < MAX_NODES; i++) {
-    String id = String("slot_" + String(i));
-    INFO("Loading %s... ", id.c_str());
-
-    if (!instance->prefs.isKey(id.c_str())) {
-      PRINTF("NOT FOUND \n");
-      instance->nodes[i] = nullptr;
-      continue;
-    }
-
-    PRINTF("FOUND ->");
-
-    uint8_t buffer[sizeof(Node)];
-
-    // Node* node;
-    instance->prefs.getBytes(id.c_str(), &buffer, sizeof(Node));
-
-    instance->nodes[i] = new Node();
-    memcpy(&instance->nodes[i]->macAddress, &buffer, 6);
-    memcpy(&instance->nodes[i]->name, &buffer[6], sizeof(Node) - 6);
-
-    PRINTF("MAC [%02x:", nodes[i]->macAddress[0]);
-    PRINTF("%02x:", nodes[i]->macAddress[1]);
-    PRINTF("%02x:", nodes[i]->macAddress[2]);
-    PRINTF("%02x:", nodes[i]->macAddress[3]);
-    PRINTF("%02x:", nodes[i]->macAddress[4]);
-    PRINTF("%02x]", nodes[i]->macAddress[5]);
-    PRINTF("  NAME [%s]\n", nodes[i]->name);
-
-    instance->addPeer(nodes[i]->macAddress);
-    if (i == 0) {
-      instance->paired = true;
-    }
-  }
-
-  instance->prefs.end();
-}
-
 Node* ESPNowWrapper::getNode(const uint8_t macAddr[6]) {
   for (int i = 0; i < MAX_NODES; i++) {
     if (nodes[i] != nullptr && memcmp(instance->nodes[i]->macAddress, macAddr, 6) == 0) {
@@ -507,16 +302,69 @@ Node** ESPNowWrapper::getNode() {
   return nodes;
 }
 
-MessageHead ESPNowWrapper::buildMessageHead(const NodeAddr dest) {
-    // Construct message head
-  MessageHead msgHead{};
-  msgHead.message_id = ++instance->msg_id;
-  memcpy(&msgHead.origin, instance->macAddr, sizeof(NodeAddr));
-  memcpy(&msgHead.dest, dest, sizeof(NodeAddr));
 
-  return msgHead;
+// System message handlers
+// Pairing, system update, etc
+
+// TODO -> make this a queue managed message in a message handler 
+void ESPNowWrapper::pairRequestHandler(uint8_t* macAddr, uint8_t* message, uint8_t len) {
+  INFO("Pairing request received size[%d] \n", len);
+  DEBUG("Payload: addr[%02x:%02x:%02x:%02x:%02x:%02x] \n", macAddr[0], macAddr[1], macAddr[2], macAddr[3], macAddr[4], macAddr[5]);
+
+  if (!instance->cfg.autopair) {
+    WARN("Request rejected, autopairing is disabled \n");
+    return;
+  }
+
+  PairRequestPayload payload{};
+  memcpy(&payload, message, len);
+  payload.nodeName[sizeof(payload.nodeName) - 1] = '\0';
+  DEBUG("  Payload: name[%s] \n", payload.nodeName);
+  DEBUG("  Payload: key[%02x:%02x:%02x:%02x] \n", payload.pairKey[0], payload.pairKey[1], payload.pairKey[2], payload.pairKey[3]);
+
+  if (!instance->isPairingKeyAllowed(payload.pairKey)) {
+    WARN("Pairing key not allowed \n");
+    return;
+  }
+
+  // This needs to be changed (Pair request requires node info to be sent)
+  Node* d = new Node();
+  memcpy(d->macAddress, macAddr, 6);
+  memcpy(d->name, payload.nodeName, sizeof(d->name));
+  d->name[sizeof(d->name) - 1] = '\0';
+
+  if (!instance->addNode(d)) {
+    ERROR("Error adding node \n");
+    return;
+  };
+
+  PairOkPayload reqOk;
+  strncpy((char*)&reqOk.data, "OK", 3);
+
+  instance->sendToNode(d, reqOk);
 }
 
+void ESPNowWrapper::pairOkHandler(uint8_t* macAddr, uint8_t* msg, uint8_t len) {
+  INFO("Pairing OK received");
+  PRINTF("  From: [%02x:%02x:%02x:%02x:%02x:%02x] \n", macAddr[0], macAddr[1], macAddr[2], macAddr[3], macAddr[4], macAddr[5]);
+
+  if (instance->pairReqTTL < millis()) {
+    PRINTF("Request rejected, pairing window expired\n");
+    return;
+  }
+
+  INFO("Adding broker \n");
+
+  Node* broker = new Node();
+  memcpy(broker->macAddress, macAddr, 6);
+  memcpy(broker->name, "Broker", 7);
+  instance->addNode(broker, true);
+  instance->paired = true;
+}
+
+
+
+// Turn this into a queued message, to be serviced when possible
 bool ESPNowWrapper::send(const NodeAddr dest, const uint8_t* body, unsigned int len) {
   // TODO -> implement retries with incremental backoff
   INFO(" Sending message to [%02x:%02x:%02x:%02x:%02x:%02x] \n",
@@ -559,16 +407,8 @@ bool ESPNowWrapper::send(const NodeAddr dest, const uint8_t* body, unsigned int 
 
 }
 
-void ESPNowWrapper::setAutoPair(bool enable) {
-  autoPair = enable;
-}
 
-void ESPNowWrapper::addPairingKey(PairingKey k) {
-  static uint8_t keyIndex = 0;
 
-  memcpy(instance->allowedPairingKeys + (keyIndex * sizeof(PairingKey)), k, sizeof(PairingKey));
-  keyIndex++;
-}
 
 void ESPNowWrapper::requestToPair(PairingKey k) {
   pairReqTTL = millis() + PAIR_REQ_TTL;
@@ -581,3 +421,62 @@ void ESPNowWrapper::requestToPair(PairingKey k) {
   instance->broadcast<PairRequestPayload>(p);
 }
 
+
+
+// ------------------------- CUT BEFORE THIS LINE ------------------------- //
+
+// EVERYTHING HERE BELONGS TO SOME PURPOSE_SPECIFIC COMPONENT
+
+
+// Pairing keys should be managed via web ui / terminal into a keyring and that keyring should be passed to the wrapper on init 
+void ESPNowWrapper::addPairingKey(PairingKey k) {
+  static uint8_t keyIndex = 0;
+
+  memcpy(instance->allowedPairingKeys + (keyIndex * sizeof(PairingKey)), k, sizeof(PairingKey));
+  keyIndex++;
+}
+
+// TODO -> Move to prefs & keyring
+bool ESPNowWrapper::isPairingKeyAllowed(PairingKey k) {
+  for (uint8_t idx = 0; idx < MAX_KEYS; idx++) {
+    debugPrint(k, 4);
+    debugPrint(instance->allowedPairingKeys[idx], 4);
+
+    if (memcmp(instance->allowedPairingKeys[idx], k, sizeof(PairingKey)) == 0) return true;
+  }
+
+  return false;
+}
+
+
+// This message needs to be handled by the transport layer when processing a queue message on the outbound queue
+MessageHead ESPNowWrapper::buildMessageHead(const NodeAddr dest) {
+    // Construct message head
+  MessageHead msgHead{};
+  msgHead.message_id = ++instance->msg_id;
+  memcpy(&msgHead.origin, instance->macAddr, sizeof(NodeAddr));
+  memcpy(&msgHead.dest, dest, sizeof(NodeAddr));
+
+  return msgHead;
+}
+
+// logic here belongs to the terminal, in any case we should expose access to the node store
+void ESPNowWrapper::listNodes() {
+  for (int i = 0; i < MAX_NODES; i++) {
+    if (instance->nodes[i] == nullptr) {
+      continue;
+    }
+    INFO("[ NODE ] - SLOT %d - MAC [%02x:%02x:%02x:%02x:%02x:%02x] ",
+            i,
+           nodes[i]->macAddress[0], nodes[i]->macAddress[1], nodes[i]->macAddress[2],
+           nodes[i]->macAddress[3], nodes[i]->macAddress[4], nodes[i]->macAddress[5]);
+    INFO("  NAME [%s]\n", nodes[i]->name);
+  }
+}
+
+
+
+// This logic belongs to a message processor / handler which will take something from the queue and handle it
+void ESPNowWrapper::registerHandler(MSG_TYPE id, MessageHandler handler) {
+  this->handlers[(uint8_t)id] = handler;
+}
